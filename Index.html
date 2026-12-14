@@ -1,0 +1,258 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Night City: Overclock</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #090814; color: #e9edff; font: 16px monospace; }
+  main { max-width: 960px; margin: auto; padding: 14px; }
+  canvas { display: block; width: 100%; border: 1px solid #554273; background: #100d22; }
+  nav { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  button { min-height: 44px; padding: 0 15px; background: #211a3b; color: white;
+           border: 1px solid #8170aa; font: inherit; touch-action: none; cursor: pointer; }
+  button:active { background: #6c3984; }
+  p { color: #b8b3d3; font-size: 13px; }
+</style>
+<main>
+  <canvas id="view" width="960" height="540" aria-label="Overclock game"></canvas>
+  <nav>
+    <button data-key="Enter">Start / Retry</button>
+    <button data-key="ArrowLeft">◀ Left</button>
+    <button data-key="ArrowRight">Right ▶</button>
+    <button data-key="Space">Jump</button>
+    <button data-key="ShiftLeft">Hold Sandy</button>
+  </nav>
+  <p>A/D or arrows · Space to jump · Hold Shift for Sandevistan · Enter to restart</p>
+</main>
+<script>
+const c = document.querySelector("#view").getContext("2d");
+const W = 960, H = 540, FINISH = 540;
+const held = new Set();
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+let g = { mode: "title" }, audio, beat = 0;
+
+function tone(from, to = from, seconds = .18, volume = .06, type = "triangle") {
+  if (!audio || audio.state !== "running") return;
+  const t = audio.currentTime, o = audio.createOscillator(), amp = audio.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(from, t);
+  o.frequency.exponentialRampToValueAtTime(to, t + seconds);
+  amp.gain.setValueAtTime(volume, t);
+  amp.gain.exponentialRampToValueAtTime(.001, t + seconds);
+  o.connect(amp).connect(audio.destination);
+  o.onended = () => { o.disconnect(); amp.disconnect(); };
+  o.start(t);
+  o.stop(t + seconds);
+}
+
+function start() {
+  const next = { mode: "run", meters: 0, lane: 0, x: 0, jump: 0, vy: 0,
+    gap: 10, heat: 0, sandy: false, locked: false, ticket: false,
+    rescue: 0, rampage: 0, safe: 1, flash: 0, time: 0, items: [] };
+  const pairs = [[-1,0], [0,1], [-1,1], [0,-1], [1,-1], [1,0]];
+  for (let i = 0, m = 24; m < FINISH - 12; i++, m += 16) {
+    const [a,b] = pairs[i % pairs.length];
+    next.items.push({ m, lane: a, kind: "gate" });
+    const kind = i === 1 || i === 17 ? "ticket" : i % 5 === 3 ? "blocker" : "gate";
+    if (kind !== "gate") next.items.push({ m, lane: b, kind });
+    else if (i > 4) next.items.push({ m, lane: b, kind });
+  }
+  g = next;
+  beat = 0;
+  tone(220, 440);
+}
+
+function down(key) {
+  if (held.has(key)) return;
+  held.add(key);
+  if (!audio && window.AudioContext) audio = new AudioContext();
+  if (audio?.state === "suspended") audio.resume().catch(() => {});
+  if (key === "Enter" && ["title", "lost", "won"].includes(g.mode)) start();
+  if (g.mode !== "run" || g.rescue > 0) return;
+  if (["KeyA", "ArrowLeft"].includes(key)) g.lane = Math.max(-1, g.lane - 1);
+  if (["KeyD", "ArrowRight"].includes(key)) g.lane = Math.min(1, g.lane + 1);
+  if (key === "Space" && g.jump === 0) { g.vy = 8.8; tone(155, 440); }
+}
+
+const keys = ["Enter","Space","KeyA","KeyD","ArrowLeft","ArrowRight","ShiftLeft","ShiftRight"];
+addEventListener("keydown", e => { if (keys.includes(e.code)) { e.preventDefault(); down(e.code); } });
+addEventListener("keyup", e => held.delete(e.code));
+addEventListener("blur", () => held.clear());
+for (const button of document.querySelectorAll("button")) {
+  const key = button.dataset.key;
+  button.onpointerdown = e => { button.setPointerCapture(e.pointerId); down(key); };
+  for (const event of ["pointerup","pointercancel","lostpointercapture"])
+    button.addEventListener(event, () => held.delete(key));
+}
+
+function update(dt) {
+  if (g.mode === "ending") {
+    const prev = g.time;
+    g.time += dt;
+    for (const [at, a, b] of [[1.8,65,120], [3.7,120,30], [7.5,200,35], [10.5,90,32]])
+      if (prev < at && g.time >= at) tone(a,b,.63,.13,"sawtooth");
+    if (g.time >= 14) g.mode = "won";
+    return;
+  }
+  if (g.mode !== "run") return;
+  if (g.rescue > 0) { g.rescue = Math.max(0, g.rescue - dt); return; }
+  g.safe = Math.max(0, g.safe - dt);
+  g.flash = Math.max(0, g.flash - dt);
+  g.rampage = Math.max(0, g.rampage - dt);
+  const wants = held.has("ShiftLeft") || held.has("ShiftRight");
+  if (!wants) g.locked = false;
+  const sandy = wants && !g.locked && !g.rampage;
+  if (sandy && !g.sandy) tone(800, 65, .38);
+  g.sandy = sandy;
+  g.heat = clamp(g.heat + (sandy ? 31 : -15) * dt, 0, 100);
+  if (g.heat === 100 && !g.rampage) {
+    g.rampage = 8; g.locked = true; g.sandy = false; tone(250,45,.52,.11,"sawtooth");
+  }
+  g.x += (g.lane - g.x) * Math.min(1, dt * 12);
+  const old = g.meters;
+  const speed = 15 + g.meters / 100;
+  g.meters = Math.min(FINISH, old + speed * (g.sandy ? .4 : g.rampage ? 1.45 : 1) * dt);
+  g.jump = Math.max(0, g.jump + g.vy * dt);
+  g.vy = g.jump > 0 ? g.vy - 22 * dt : 0;
+  g.gap = clamp(g.gap + (g.sandy ? .82 : -.08) * dt, 0, 12);
+  beat -= dt;
+  if (beat <= 0) { tone(g.sandy ? 42 : 58, 39, .14, .035, "sine"); beat = g.sandy ? .58 : .28; }
+
+  for (const item of g.items) {
+    if (item.used || old >= item.m || g.meters < item.m) continue;
+    item.used = true;
+    if (Math.abs(item.lane - g.x) > .48) continue;
+    if (item.kind === "ticket") { g.ticket = true; tone(330,780,.32); continue; }
+    if (item.kind === "blocker") { g.heat = Math.max(0, g.heat - 66); tone(420,840); continue; }
+    if (g.jump > .48 || g.safe || g.rampage) continue;
+    g.gap -= 4.6; g.flash = .24; tone(145, 30, .27, .11, "square");
+    if (g.gap <= 0) {
+      if (g.ticket) {
+        g.ticket = false; g.rescue = 3; g.gap = 10; g.safe = 2; tone(760,380,.55);
+      } else { g.mode = "lost"; return; }
+    }
+  }
+  if (g.meters >= FINISH) { g.mode = "ending"; g.time = 0; tone(262,784,.65); }
+}
+
+function box(x,y,w,h,color) { c.fillStyle = color; c.fillRect(x,y,w,h); }
+function text(s,x,y,size=20,color="#f6edff",align="left") {
+  c.font = `bold ${size}px monospace`; c.textAlign = align; c.fillStyle = color; c.fillText(s,x,y);
+}
+function oval(x,y,rx,ry,color,width=3) {
+  c.beginPath(); c.ellipse(x,y,rx,ry,0,0,Math.PI*2);
+  c.strokeStyle=color; c.lineWidth=width; c.stroke();
+}
+function person(x,y,s,coat,face="#eac0a7",arms=0) {
+  c.save(); c.translate(x,y); c.scale(s,s);
+  box(-17,-62,34,39,coat); box(-11,-83,22,23,face);
+  box(-12,-87,24,8,"#141121"); box(-11,-23,8,23,"#1c1c32"); box(3,-23,8,23,"#1c1c32");
+  for (const side of [-1,1]) {
+    c.save(); c.translate(side*15,-56); c.rotate(-side*arms);
+    box(-4,0,8,25,coat); box(-4,22,8,7,face); c.restore();
+  }
+  c.restore();
+}
+function road() {
+  const sky = c.createLinearGradient(0,0,0,H);
+  sky.addColorStop(0,"#0b0820"); sky.addColorStop(.55,"#3d2151"); sky.addColorStop(1,"#100f1d");
+  box(0,0,W,H,sky);
+  for (let i=0;i<24;i++) {
+    const x=i*43, h=38+(i*67)%126;
+    box(x,242-h,37,h,"#16152c");
+    for(let j=10;j<h-7;j+=17) box(x+8,242-h+j,21,2,i%3?"#623b73":"#47929b");
+  }
+  c.fillStyle="#24243a"; c.beginPath(); c.moveTo(450,223); c.lineTo(510,223);
+  c.lineTo(875,H); c.lineTo(85,H); c.fill();
+  for(let n=0;n<12;n++) {
+    const p=((n*7+(g.meters||0))%84)/84, d=p*p;
+    for(const edge of [-1,1]) box(480+edge*(9+112*d),223+317*d,2+5*d,3+17*d,"#af9dc4");
+  }
+}
+function title(a,b) {
+  box(0,425,W,115,"#0a0815");
+  text(a,480,467,32,"#ffc682","center"); text(b,480,502,17,"#e8d9f3","center");
+}
+function chase() {
+  road();
+  const near = g.items.filter(o=>!o.used && o.m>g.meters && o.m<g.meters+78).reverse();
+  for (const o of near) {
+    const p=1-(o.m-g.meters)/78,d=p*p, x=480+o.lane*(20+205*d), y=223+245*d;
+    const s=10+38*d;
+    if(o.kind==="gate") {
+      box(x-s,y-s*.62,s*2,s*.62,"#68304f");
+      box(x-s,y-s*.62,s*2,4,"#ff6c9e");
+      for(let i=-.7;i<.9;i+=.45) box(x+i*s,y-s*.37,5,s*.23,"#f3a869");
+    } else {
+      const color=o.kind==="ticket"?"#f781c4":"#55ffd1";
+      oval(x,y-s*.4,s*.45,s*.45,color,3);
+      text(o.kind==="ticket"?"◇":"+ ",x,y+1,Math.max(10,s),color,"center");
+    }
+  }
+  if(g.sandy || g.rampage) {
+    c.globalAlpha=.3; person(480+g.x*195-22,454-g.jump*63,.94,"#54f4ff");
+    c.globalAlpha=1;
+  }
+  person(480+g.x*195,454-g.jump*63,1,"#f0ce66");
+  if(g.flash) box(0,0,W,H,"#ff476c38");
+  box(16,16,300,87,"#110d24");
+  text(`${Math.floor(g.meters)} / ${FINISH} m`,29,43,22);
+  text(`SMASHER ${Math.max(0,g.gap).toFixed(1)} m   ${g.ticket?"◇ DIAMOND":""}`,29,66,14);
+  box(29,80,260,7,"#41344f"); box(29,80,260*g.heat/100,7,g.heat>75?"#ff5085":"#67ffda");
+  if(g.sandy || g.rampage)
+    text(g.rampage?`RAMPAGE  ${g.rampage.toFixed(1)}s`:"SANDEVISTAN",930,40,20,"#67ffda","right");
+  if(g.rescue) title("TRAUMA TEAM","Diamond ticket used · Returning to the expressway");
+}
+function ending(t) {
+  if(t<4.65) {
+    road();
+    person(347,407,1.75,"#303046","#ffe4ca",clamp((t-1.5)*1.9,0,2.5));
+    person(647,395,2.1,"#515569","#d4c6cd");
+    const p=clamp((t-3.7)/.95,0,1);
+    if(t>1.55) oval(347,411,55+350*p,20+107*p,"#f6bd80",5);
+    if(t>3.7) {
+      c.beginPath(); c.ellipse(490,370,95+490*p,70+340*p,0,Math.PI,2*Math.PI);
+      c.lineWidth=6; c.strokeStyle="#cc9cff"; c.stroke();
+      box(0,0,W,H,`rgba(90,42,142,${p*p*.88})`);
+    }
+    title(t<1.55?"EXTRACTION CONFIRMED":"DOMAIN EXPANSION",
+          t<1.55?"David is clear.":"Higuruma: Deadly Sentencing.");
+  } else if(t<10.5) {
+    box(0,0,W,H,t>=7.5 && t<8.5?"#50192d":"#21162f");
+    box(310,116,340,230,"#3b234a"); box(285,294,390,85,"#53364b");
+    for(const x of [195,765]) {
+      box(x-39,111,7,259,"#8762ab"); box(x+32,111,7,259,"#8762ab");
+      box(x-42,106,84,13,"#b888e3");
+      box(x-29,124+(1-Math.cos((t+x*.01)*4.8))*96,58,18,"#e2b6ff");
+    }
+    person(340,411,.95,"#252337"); person(624,418,1.18,"#515569");
+    oval(480,191,47,59,"#ffc3d3",6);
+    box(458,177,12,5,"#ed8ba8"); box(490,177,12,5,"#ed8ba8");
+    box(455,207,50,11,"#a22b50");
+    title(t<7.5?"DEADLY SENTENCING":t<8.5?"GUILTY!":"SENTENCE: LIFE",
+          t<7.5?"Higuruma: I represent the expressway survivors.":"Judgeman: Guilty of cyberpsycho attacks.");
+  } else {
+    box(0,0,W,H,"#132134"); box(140,80,680,345,"#22394d"); box(305,95,350,12,"#9cecff");
+    person(480,407,2.15,"#465a70","#d1ced9");
+    for(let x=170;x<=800;x+=42) box(x,80,10,345,"#8c9daf");
+    box(150,80,670,13,"#697c94"); box(150,412,670,13,"#697c94");
+    title("SMASHER // IN CUSTODY",g.mode==="won"?"540 m cleared · Press Enter to run again":"Maximum security · Life imprisonment");
+  }
+}
+function draw() {
+  if(g.mode==="run") chase();
+  else if(g.mode==="ending" || g.mode==="won") ending(g.time);
+  else {
+    road();
+    title(g.mode==="lost"?"FLATLINED":"NIGHT CITY: OVERCLOCK",
+          g.mode==="lost"?`${Math.floor(g.meters)} m cleared · Press Enter to retry`:"Outrun Smasher · Press Enter to start");
+  }
+}
+let last=performance.now();
+requestAnimationFrame(function frame(now) {
+  update(Math.min(.033,(now-last)/1000)); last=now; draw(); requestAnimationFrame(frame);
+});
+</script>
+</html>
+```
