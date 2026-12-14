@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Night City: Overclock 3D</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #101020; color: #f4f0ff; font: 15px system-ui }
+  main { width: min(100%, 920px); margin: auto; padding: 10px }
+  #view { position: relative; height: min(65vh, 560px); min-height: 220px;
+          overflow: hidden; border: 1px solid #644c95; background: #151329 }
+  canvas { display: block; width: 100%; height: 100% }
+  #hud { position: absolute; z-index: 1; top: 10px; left: 10px; padding: 8px 12px;
+         background: #151129e8; border-left: 3px solid #61ffdc; pointer-events: none }
+  progress { display: block; width: 100%; height: 8px; margin-top: 5px; accent-color: #db61ff }
+  #message { position: absolute; z-index: 1; left: 50%; top: 50%;
+             width: min(90%, 350px); transform: translate(-50%, -50%);
+             background: #100c23ee; padding: 16px; text-align: center;
+             border: 1px solid #b67bf2; pointer-events: none }
+  #message:empty { display: none }
+  nav { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 }
+  button { flex: 1; min-width: 54px; min-height: 46px; padding: 4px 10px;
+           color: #fff; background: #282044; border: 1px solid #806aad;
+           border-radius: 6px; font: bold 14px system-ui; touch-action: none }
+  button:active { background: #694291 }
+  small { color: #c3b7dc }
+</style>
+</head>
+<body>
+<main>
+  <div id="view">
+    <div id="hud"><span id="stats">0 / 540 m</span>
+      <progress id="heat" max="100" value="0" aria-label="Neural strain"></progress>
+    </div>
+    <div id="message">Loading the 3D game…</div>
+  </div>
+  <nav aria-label="Game controls">
+    <button data-key="Left">◀ Left</button>
+    <button data-key="Right">Right ▶</button>
+    <button data-key="Jump">Jump</button>
+    <button data-key="Sandy">Hold Sandy</button>
+    <button data-key="Start">Start / Retry</button>
+  </nav>
+  <small>Keyboard: A/D or arrows · Space to jump · Shift to slow time · Enter to start</small>
+</main>
+<script type="module">
+const panel = document.querySelector("#view");
+const stats = document.querySelector("#stats");
+const heatBar = document.querySelector("#heat");
+const message = document.querySelector("#message");
+
+try {
+  const THREE = await import("https://cdn.jsdelivr.net/npm/three@0.171.0/build/three.module.js");
+  boot(THREE);
+} catch (err) {
+  message.textContent = "3D couldn’t load. Check your internet connection and try another browser.";
+  console.error(err);
+}
+
+function boot(T) {
+  const finish = 540, laneWidth = 2.65;
+  const scene = new T.Scene();
+  scene.background = new T.Color(0x1a122b);
+  scene.fog = new T.FogExp2(0x1a122b, .026);
+  const camera = new T.PerspectiveCamera(55, 1, .1, 150);
+  camera.position.set(0, 4.5, 10);
+  camera.lookAt(0, 1, -11);
+  const gl = new T.WebGLRenderer({ antialias: true });
+  panel.append(gl.domElement);
+  new ResizeObserver(() => {
+    const w = panel.clientWidth, h = panel.clientHeight;
+    if (!w || !h) return;
+    gl.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+    gl.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  }).observe(panel);
+
+  scene.add(new T.HemisphereLight(0xc3b9ff, 0x41415c, 2));
+  const lamp = new T.DirectionalLight(0x86f4ff, 2.2);
+  lamp.position.set(4, 7, 4);
+  scene.add(lamp);
+
+  const box = new T.BoxGeometry(1, 1, 1);
+  const materials = new Map();
+  function block(parent, w, h, d, x, y, z, color, glow = false) {
+    const key = color + ":" + glow;
+    if (!materials.has(key)) materials.set(key, glow
+      ? new T.MeshBasicMaterial({ color })
+      : new T.MeshStandardMaterial({ color, roughness: .78 }));
+    const mesh = new T.Mesh(box, materials.get(key));
+    mesh.scale.set(w, h, d);
+    mesh.position.set(x, y, z);
+    parent.add(mesh);
+    return mesh;
+  }
+
+  block(scene, 19, .3, 135, 0, -.22, -52, 0x35384f);
+  block(scene, 8.8, .15, 133, 0, -.08, -52, 0x24263b);
+  for (const side of [-1, 1]) {
+    block(scene, .07, .02, 130, side * 4.38, .006, -51, 0x48d4c8, true);
+    for (let i = 0; i < 12; i++) {
+      const z = 5 - i * 10, height = 3 + (i * 13 % 7);
+      block(scene, 4, height, 8, side * (8.5 + i % 3), height / 2, z, 0x39324e);
+      block(scene, .08, .15, 7, side * (6.46 + i % 3), height - .6, z,
+        i % 2 ? 0xf157b2 : 0x55d8e9, true);
+      block(scene, .1, 2.8, .1, side * 5.1, 1.4, z, 0x666481);
+      block(scene, .55, .12, .24, side * 4.9, 2.78, z, 0x89ebff, true);
+    }
+  }
+
+  const stripes = [];
+  for (let i = 0; i < 32; i++) for (const side of [-1, 1])
+    stripes.push(block(scene, .06, .02, 1.3, side * 1.325, .015, 8 - i * 4, 0xbab3d6));
+
+  function runner(coat, face, size, armored = false) {
+    const body = new T.Group(), legs = [], arms = [];
+    scene.add(body);
+    body.scale.setScalar(size);
+    block(body, .68, .62, .36, 0, 1.14, 0, coat);
+    block(body, .36, .36, .34, 0, 1.68, 0, face);
+    block(body, .38, .12, .36, 0, 1.83, 0, 0x181527);
+    if (armored) block(body, .23, .07, .03, 0, 1.69, -.18, 0xff416a, true);
+    for (const side of [-1, 1]) {
+      const leg = new T.Group(), arm = new T.Group();
+      body.add(leg, arm);
+      leg.position.set(side * .17, .82, 0);
+      arm.position.set(side * .44, 1.38, 0);
+      block(leg, .24, .65, .25, 0, -.33, 0, 0x26243c);
+      block(leg, .25, .14, .36, 0, -.72, -.04, 0xb2aac7);
+      block(arm, armored ? .32 : .19, .54, .25, 0, -.28, 0, coat);
+      legs.push(leg); arms.push(arm);
+    }
+    return { body, legs, arms };
+  }
+  const david = runner(0xf4c65a, 0xce9276, 1);
+  const smasher = runner(0x515970, 0xb4b6c3, 1.34, true);
+
+  function pose(actor, x, y, z, step, amount) {
+    actor.body.position.set(x, y, z);
+    for (let i = 0; i < 2; i++) {
+      const swing = Math.sin(step + i * Math.PI) * amount;
+      actor.legs[i].rotation.x = swing;
+      actor.arms[i].rotation.x = -swing * .66;
+    }
+  }
+
+  const gates = [];
+  for (let m = 24, i = 0; m < 534; m += 15, i++) {
+    const free = [0, -1, 1, 0, 1, -1][i % 6];
+    for (const lane of [-1, 0, 1]) {
+      if (lane === free || (i < 4 && lane === ((free + 2) % 3) - 1)) continue;
+      const model = new T.Group();
+      block(model, 1.87, .65, .35, 0, .33, 0, 0x743449);
+      block(model, 1.87, .12, .37, 0, .62, 0, 0xff6f9b, true);
+      for (const side of [-1, 1])
+        block(model, .17, .12, .48, .7 * side, .08, 0, 0x9f718c);
+      model.visible = false;
+      scene.add(model);
+      gates.push({ m, lane, model, used: false });
+    }
+  }
+
+  let state = "ready", run, audio, last = performance.now();
+  const held = new Set();
+  message.textContent = "NIGHT CITY: OVERCLOCK 3D — Tap Start to run.";
+  function beep(from, to, dur) {
+    if (!audio || audio.state !== "running") return;
+    const now = audio.currentTime, osc = audio.createOscillator(), gain = audio.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(from, now);
+    osc.frequency.exponentialRampToValueAtTime(to, now + dur);
+    gain.gain.setValueAtTime(.07, now);
+    gain.gain.exponentialRampToValueAtTime(.001, now + dur);
+    osc.connect(gain).connect(audio.destination);
+    osc.onended = () => { osc.disconnect(); gain.disconnect(); };
+    osc.start(now); osc.stop(now + dur);
+  }
+
+  function press(key) {
+    if (held.has(key)) return;
+    held.add(key);
+    if (!audio && window.AudioContext) audio = new AudioContext();
+    if (audio?.state === "suspended") audio.resume().catch(() => {});
+    if (key === "Start" && state !== "run") {
+      state = "run";
+      run = { meters: 0, lane: 0, x: 0, y: 0, vy: 0, heat: 0, gap: 10,
+              locked: false, shift: false, safe: 1, rampage: 0, stride: 0 };
+      for (const gate of gates) gate.used = false;
+      message.textContent = "";
+      beep(200, 440, .24);
+    }
+    if (state !== "run") return;
+    if (key === "Left") run.lane = Math.max(-1, run.lane - 1);
+    if (key === "Right") run.lane = Math.min(1, run.lane + 1);
+    if (key === "Jump" && run.y === 0) { run.vy = 8.7; beep(135, 425, .2); }
+  }
+
+  const bind = { KeyA: "Left", ArrowLeft: "Left", KeyD: "Right", ArrowRight: "Right",
+                 Space: "Jump", ShiftLeft: "Sandy", ShiftRight: "Sandy", Enter: "Start" };
+  addEventListener("keydown", e => {
+    if (!bind[e.code]) return;
+    e.preventDefault();
+    if (!e.repeat) press(bind[e.code]);
+  });
+  addEventListener("keyup", e => held.delete(bind[e.code]));
+  addEventListener("blur", () => held.clear());
+  document.addEventListener("visibilitychange", () => { if (document.hidden) held.clear(); });
+  for (const b of document.querySelectorAll("button")) {
+    b.onpointerdown = e => { b.setPointerCapture(e.pointerId); press(b.dataset.key); };
+    for (const event of ["pointerup", "pointercancel", "lostpointercapture"])
+      b.addEventListener(event, () => held.delete(b.dataset.key));
+    b.addEventListener("click", e => {
+      if (e.detail === 0) { press(b.dataset.key); held.delete(b.dataset.key); }
+    });
+  }
+
+  function step(dt) {
+    const r = run;
+    const sandy = held.has("Sandy");
+    if (!sandy) r.locked = false;
+    r.safe = Math.max(0, r.safe - dt);
+    r.rampage = Math.max(0, r.rampage - dt);
+    const shift = sandy && !r.locked && !r.rampage;
+    if (shift && !r.shift) beep(620, 60, .38);
+    r.shift = shift;
+    r.heat = Math.max(0, Math.min(100, r.heat + (shift ? 31 : -16) * dt));
+    if (r.heat === 100) {
+      r.rampage = 6; r.shift = false; r.locked = true;
+      beep(280, 38, .65);
+    }
+    const old = r.meters;
+    const speed = (15 + old / 104) * (r.shift ? .42 : r.rampage ? 1.35 : 1);
+    r.meters = Math.min(finish, old + dt * speed);
+    r.stride += dt * speed * .71;
+    r.x += (r.lane * laneWidth - r.x) * (1 - Math.exp(-dt * 14));
+    r.y = Math.max(0, r.y + r.vy * dt);
+    r.vy = r.y > 0 ? r.vy - 22 * dt : 0;
+    r.gap = Math.min(12, r.gap + dt * (r.shift ? .8 : -.06));
+
+    for (const gate of gates) {
+      if (gate.used || gate.m <= old || gate.m > r.meters) continue;
+      gate.used = true;
+      if (Math.abs(gate.lane * laneWidth - r.x) > 1.12 || r.y > .5 || r.safe || r.rampage) continue;
+      r.gap = Math.max(0, r.gap - 4.5);
+      r.safe = .65;
+      beep(155, 32, .31);
+      if (!r.gap) { state = "lost"; message.textContent = "SMASHER CAUGHT YOU — Tap Retry."; return; }
+    }
+    if (r.meters === finish) {
+      state = "won"; message.textContent = "EXTRACTED — 540 m cleared! Tap Retry to run again.";
+      beep(262, 784, .55);
+    }
+  }
+
+  function draw() {
+    const r = run;
+    const m = r?.meters ?? 0;
+    stripes.forEach((s, i) => { s.position.z = 8 - ((Math.floor(i / 2) * 4 - m % 4 + 128) % 128); });
+    for (const g of gates) {
+      const ahead = g.m - m;
+      g.model.visible = !!r && !g.used && ahead >= 0 && ahead < 84;
+      if (g.model.visible) g.model.position.set(g.lane * laneWidth, 0, -ahead);
+    }
+    pose(david, r?.x ?? 0, r?.y ?? 0, 0, r?.stride ?? 0, state === "run" ? .64 : 0);
+    pose(smasher, (r?.x ?? 0) * .52 - 1.2, 0, 1 + (r?.gap ?? 10) * .45,
+      (r?.stride ?? 0) * .79, state === "run" ? .5 : 0);
+    lamp.color.setHex(r?.rampage ? 0xff81bb : r?.shift ? 0x4d9aff : 0x86f4ff);
+    stats.textContent = `${Math.floor(m)} / 540 m` + (r
+      ? ` · Gap ${r.gap.toFixed(1)} m${r.rampage ? " · RAMPAGE" : r.shift ? " · SANDY" : ""}` : "");
+    heatBar.value = r?.heat ?? 0;
+    gl.render(scene, camera);
+  }
+
+  requestAnimationFrame(function frame(now) {
+    const dt = Math.min(.035, (now - last) / 1000);
+    last = now;
+    if (state === "run") step(dt);
+    draw();
+    requestAnimationFrame(frame);
+  });
+}
+</script>
+</body>
+</html>
+```
